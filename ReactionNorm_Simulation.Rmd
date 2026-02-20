@@ -1,0 +1,474 @@
+---
+title: "Reaction Norm Simulation"
+subtitle: "Post-weaning growth rate in local sheep"
+author: " Stefano Biffani, Arianna Manunza & Alessandra Stella"
+date: "`r Sys.Date()`"
+output:
+  bookdown::html_document2:
+    fig_caption: yes
+    toc: yes
+    toc_float:
+      collapsed: true
+    df_print: paged
+    includes:
+      in_header: header.html
+  pdf_document:
+    fig_caption: yes
+  html_document:
+    toc: yes
+    df_print: paged
+  bookdown::word_document2:
+    fig_caption: yes
+    toc: yes
+    reference_docx: template.docx
+link_citations: yes
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = T,message = F,warning = F,error = F,fig.width=8,fig.height=5,knitr.kable.NA = '',verbose=FALSE,fig.caption=T)
+```
+
+```{r htmlTemplate, echo=FALSE}
+# Create the external file
+img <- htmltools::img(src = knitr::image_uri("ibba.jpg"), 
+               alt = 'logo', 
+               style = 'position:absolute; top:50px; right:1%; padding:10px;z-index:200;',
+               width = "200px",
+               heigth = "200px")
+
+htmlhead <- paste0('
+<script>
+document.write(\'<div class="logos">',img,'</div>\')
+</script>
+')
+
+readr::write_lines(htmlhead, path = "header.html")
+
+```
+
+# Background
+
+Genotype-by-environment (G × E) interactions occur when an individual's genetic expression varies depending on its environment. As a result, the top-performing animal in one setting may not excel in another. One solution is to tailor breeding programs to specific geographic conditions [1]. However, environmental factors—such as drought—can fluctuate significantly even within the same location from year to year [2]. An alternative approach is to select animals that perform consistently well across diverse environments. Such animals are considered robust, as their breeding values remain stable despite environmental changes.
+
+Robustness cannot be directly measured in an individual animal, as it is typically raised in only one environment at a given time. However, robustness can be inferred for a genotype using a reaction norm model (RNM), which incorporates genetic relationships among relatives raised in different environments.
+
+In an RNM, the estimated breeding value (EBV) of each animal is modeled as a function of a continuous environmental descriptor using random regression. A linear function is commonly chosen for its simplicity and interpretability over higher-order polynomials [3]. This approach yields two EBVs per individual:
+
+* An intercept, representing average performance across environments.
+
+* A slope, reflecting the change in EBV across the environmental gradient.
+
+The slope EBV is treated as a direct measure of robustness, with a flatter slope indicating greater stability across environments. RNMs have been widely used to study environmental sensitivity [3, 4]. For example, Hollema et al. [5] applied a linear RNM to assess parasite burden sensitivity in Australian sheep, using pedigree relationships and contemporary group worm burden as the environmental descriptor. In their study, a flatter slope corresponded to a more robust genotype.
+
+
+# Practicals
+
+The idea behind our practicals is to use simulated Post-weaning growth rate in a local sheep. The simulated data include both phenotypes and pedigree and are supposed to be collected across 1 year in 10 different farms. Then in each farm, animals have grouped by season genereting 19 Contemporary Groups. 
+
+These groups will be used as different environments and an environmental gradient will be firstly estimated for each of them (**step 1**). Then each animal will be assigned the **BLUE** (Look [here](https://vsni.co.uk/blups_blues_breeding_values/) for more details about Mixed Models) of their CG as their environmental descriptor, which will be standardised to have a mean of 0 and variance of 1, forming the EG used in the RNM
+
+## Libraries
+
+We are going to use the following libraries:
+
+1. `tidyverse` (https://www.tidyverse.org/): data management
+
+2. `explore` (library [describe](https://cran.r-project.org/web/packages/explore/vignettes/describe.html)) e `knitr` to summarise data e outputting results in a fancy table
+
+3. `breedR` (https://github.com/famuvie/breedR/wiki): a statistical R package for genetic evaluation. We are going to use it to estimate **BLUE**. This library can be used for genetic evaluation as well but **not** for fitting a regression within individual (as we need)
+
+
+4. `MCMCglmm` (https://github.com/tmalsburg/MCMCglmm-intro): Fits Multivariate Generalised Linear Mixed Models (and related models) using Markov chain Monte Carlo techniques (Hadfield 2010 J. Stat. Soft.). We are going to use to fit the Reaction Norm Model
+
+5. `postMCMCglmm` (https://github.com/JWiley/postMCMCglmm): Post Estimation for MCMCglmm
+
+let's load our libraries
+
+```{r loadlib}
+
+library(tidyverse)
+
+library(explore)
+
+library(knitr)
+
+library(breedR)
+
+library(MCMCglmm)
+
+library(postMCMCglmm)
+
+```
+
+## Data
+
+Let's load our data. We're going to use a so-called `Rdata` object (Dati_NRM.Rdata), which contains the phenotypes `d6` and the pedigree `ped3df`.
+
+```{r loaddata}
+
+load('Dati_NRM.Rdata')
+
+```
+
+
+The `d6` object contains `r ncol(d6)` variables
+
+```{r describe1}
+d6 %>% 
+  describe_tbl()
+
+```
+A look at d6 (\@ref(tab:describe2))
+
+
+```{r describe2,tab.cap='Data Description'}
+
+d6 %>% 
+  describe_all() %>% 
+  kable(caption ='Data Description' )
+```
+`numIndiv` and `ram` are id for animal and its ram, `PWGR` (g/day) is our phenotype, `CG` the contemporary group, `AGE` is the age in days
+
+We can also look at the distribution of `PWGR` (\@ref(fig:g1)) and its average across Contemporary Groups (\@ref(fig:g2))
+
+```{r g1,fig.cap='Post-weaning growth rate distribution'}
+
+d6 %>% 
+  ggplot(aes(PWGR))+
+  geom_density(alpha=.5)+
+  theme_bw()
+
+```
+
+
+```{r g2, fig.cap='Post-weaning growth rate distribution across CG'}
+
+d6 %>% 
+  ggplot(aes(x=reorder(CG,PWGR),y=PWGR,fill=CG,group=CG))+
+  geom_boxplot()+
+  theme_bw()+
+  theme(legend.position = "none")+
+  labs(x='Contemporary Groups')
+
+```
+
+A gradient across CG can be observed. 
+
+
+## Step 1 - Environmental Gradient
+
+The model for obtaining the **BLUE** of CG effects is a regular pedigree-based animal model:
+
+$$y = Xb + Z_1a + e$$ 
+
+where 
+
+$y$ is the vector of PWGR records, $X$ is an incidence matrix for the fixed effects $b$ e $Z_1$ is an incidence matrix relating the records to additive genetic effects ($a$).
+
+To fit this model in R we are going to use the `remlf90` function of the `breedR` package
+
+```{r step1}
+
+STEP1 <- remlf90(fixed  = PWGR ~ AGE ,
+                 random = ~ CG,
+                 genetic = list(model    = 'add_animal',
+                                pedigree = ped3df,
+                                id       = 'numIndiv'),
+                 method = c('ai'),
+                 data   = d6)
+
+
+```
+
+Let's look at the results
+
+```{r step1r}
+
+summary(STEP1)
+
+```
+
+
+Now we can extract the **BLUE**, i.e. the solutions for the CG effect. 
+
+We have to manipulate the **STEP1** object and then standardize the solutions
+
+```{r EG}
+
+STEP1$ranef$CG %>% 
+  data.frame() %>% # convert vector to data.frame
+  rownames_to_column(var='CG') %>% # recover rownames
+  select(CG,gradient=value) %>% # select variables
+  mutate(EG=round(scale(gradient),digits=2))-> cg_blue # scale solution 
+
+```
+
+Let's look at the standardize solutions (\@ref(fig:g3)). Each point represents a Contemporary Group
+
+```{r g3, fig.cap='Standardized CG solutions'}
+
+cg_blue %>% 
+  ggplot(aes(x = 1:nrow(cg_blue),EG))+
+  geom_point(aes(size=EG,color=CG))+
+  geom_smooth()+
+  theme_bw()+
+  labs(x='Environmental Gradient')+
+  theme(legend.position = 'none')
+
+```
+
+PWGR was chosen as the environmental descriptor because rate of growth has an intuitive relationship with environmental quality, i.e., CG that grow more quickly after weaning, are more likely to be in a better environment than groups that grow more slowly. When implemented in a reaction norm model, the slope of a genotype is interpreted as the change in EBV per change in growth environment (g/day). 
+
+Now each animal will be assigned the **BLUE** of its CG
+
+```{r assigneg}
+
+### Link gradient to CG
+
+d6 %>% 
+  left_join(.,cg_blue,
+            by=c('CG'))-> d7
+
+head(d7)
+
+
+```
+We are now ready to move to **STEP2** and fit a regression on environmental gradient for each individual
+
+## Step 2 - Reaction Norm Model
+
+We are going to use the library `MCMCglmm` which allows to fit an animal model and to include a regression for each animal
+
+The model takes a couple of minutes to run and we can look at the syntax we need to use but we can load results calculated previously 
+
+First of all we need to calculate the inverse of the relationship matrix
+
+```{r step2A}
+ped3df-> ped4
+ped4[ped4 == 0] <- NA
+
+## Inverse of Additive Relationship Matrix
+
+inverseAmatrix <- inverseA(pedigree = ped4)$Ainv
+
+```
+
+then we can fit the model
+
+```{r step2B,eval=F}
+system.time(model1.1 <- MCMCglmm(PWGR ~ AGE + EG, #Response and Fixed effect formula
+                     random = ~ CG + us(1 + EG):numIndiv, # Random effect formula
+                     ginverse = list(numIndiv = inverseAmatrix), # correlations among random effect levels (here breeding values)
+                     data = d7,# data set
+                     pr = T, # save solutions for Random Effect
+                     pl = T)) # save Solutions for animal effect 
+
+```
+
+
+let's load the results
+
+```{r step2C}
+
+load('ResultsNRM.Rdata')
+
+```
+
+and look at the output. 
+
+
+## Results
+
+
+
+```{r step3C}
+
+summary(model1.1)
+
+```
+
+We have to remember that `MCMCglmm` use Markov chain Monte Carlo techniques then results come from all the samples used in the calculation. We need to summarise all results from this posterior distribution. For this reason we are going to use the function `posterior.mode` from the library `postMCMCglmm`
+
+Let's try to extract all additive variances:
+
+1. additive variance for the intercept
+
+```{r aintercept}
+posterior.mode(model1.1[["VCV"]][ , "(Intercept):(Intercept).numIndiv"])-> aint
+aint
+```
+2. additive variance for the slope
+
+```{r aslope}
+posterior.mode(model1.1[["VCV"]][ , "EG:EG.numIndiv"])-> aslope
+aslope
+
+```
+3. additive covariance between intercept and slope
+
+```{r ais}
+posterior.mode(model1.1[["VCV"]][ , "EG:(Intercept).numIndiv"])-> acis
+acis
+
+```
+We can calculare the genetic correlation between intercept and slope 
+
+```{r acorr}
+
+acis/(aint*aslope)^.5
+
+```
+This means that the average performance across environments is positively related to the change in EBV across the environmental gradient. 
+
+We can estimate and visualize the additive variance along Environmental Gradient multiplying the  additive genetic (co)variance matrix for the intercept and the slope, and a 100 by 2 matrix containing a vector of 1s for the intercept and a vector of 100 standardised environmental values ranging from the minimum to the maximum value of the EG. 
+Results can be observed in figure \@ref(fig:atrend)
+
+
+```{r atrend, fig.cap='Genetic variance along the environmental gradient.'}
+
+### VCOV matrix for additive effect
+
+matrix(c(aint,acis,acis,aslope),nrow = 2)-> avcov
+
+### Observed Environmental Gradient
+
+data.frame(
+  x=1,
+  EG=seq(-1,2.5,by=0.035))%>%
+  as.matrix()-> M
+  
+
+data.frame( 
+  EG=seq(-1,2.5,by=0.035),
+  VA=diag(M%*%avcov%*%t(M)))-> VG_EG
+
+
+VG_EG %>% 
+  ggplot(aes(EG,VA))+
+  geom_smooth()+
+  theme_bw()+
+  labs(y='Additive Variance',
+       x='Standardised Environmental Gradient')
+
+```
+
+
+Now we need to extract the two solutions (intercept and slope) for each animal. 
+
+To do this, we need to manipulate results from the MCMC object (model1.1)
+
+
+```{r animalsol}
+
+## calculate the mode for the solution
+
+posterior.mode(model1.1$Sol) %>% 
+  data.frame()%>% 
+  rownames_to_column(var='effect')-> sol0
+
+# rename the variables
+
+names(sol0) <- c('effect','sol')
+
+# select only variable which contains the string numIndiv
+# remove the parenthesis
+
+sol0 %>% 
+  filter(str_detect(effect,'numIndiv')) %>% 
+  mutate(effect=str_remove_all(effect,"\\(")) %>% 
+  mutate(effect=str_remove_all(effect,"\\)"))-> sol1
+
+# separate in 3 variables
+sol1%>% 
+  separate_wider_delim(effect,".",names=c('TYPE','STRING','numIndiv'))%>% 
+  mutate(numIndiv=as.numeric(numIndiv)) %>% 
+  arrange(numIndiv)-> sol2
+
+
+```
+
+Now we have 2 EBVs for each individual (\@ref(tab:ebvs1))
+
+
+```{r ebvs1}
+
+head(sol2) %>% 
+  kable(caption = 'Example Environmental Gradient EBVs: Intercept and Slope' )
+
+```
+
+We can manipulate again our object to get 1 row per each individual (\@ref(tab:ebvs2))
+
+```{r ebvs2}
+
+sol2 %>% 
+  select(-STRING) %>% 
+  pivot_wider(names_from = 'TYPE',
+              values_from = 'sol') -> sol3
+
+head(sol3) %>% 
+  kable(caption = 'Example Environmental Gradient EBVs: Intercept and Slope' )
+
+```
+
+Now we can look at the EBV for the slope, which reflects the change in EBV across the environmental gradient. A reaction norm slope reflects how a trait changes in response to environmental variation for a given genotype. A steeper slope indicates greater phenotypic plasticity, meaning the trait is more sensitive to environmental changes, while a flatter slope suggests less plasticity. For example, If one genotype has a steep reaction norm slope for body size across different temperatures (meaning its size changes dramatically with temperature) and another genotype has a flatter slope (meaning its size is more stable across temperatures), this indicates a G x E interaction. 
+
+We can select only rams with at least 10 daughters
+
+Let's select the rams counting their daughters
+
+```{r ram1}
+
+d7 %>% 
+  count(ram) %>% 
+  filter(n>9)-> rams1
+
+```
+
+Now we can extract these rams from the `sol3` object and look at their slope EBV across different environmental gradient (figure \@ref(fig:plotslope))
+
+```{r plotslope,fig.cap='Reaction Norm Slope Examples'}
+
+## select ram
+sol3 %>% 
+  filter( numIndiv %in% rams1$ram)-> solram
+
+## vector of EG SD
+EGSD <- seq(-1,2,by=.5)
+
+## Multiply each ram SLOPE by vector of EG SD
+outer(solram$EG,EGSD,FUN='*') %>% 
+  data.frame() %>% # convert to data.frame
+  mutate(ram=factor(solram$numIndiv)) %>% # create ram colume
+  select(ram,everything())-> ram1
+
+names(ram1)<-c('ram',EGSD) # change variable names
+
+## transpose data for plotting
+
+ram1 %>% 
+  pivot_longer(cols = c(2:8),
+               names_to = 'EG(SD)',
+               values_to = 'Slope',
+               names_transform = list('EG(SD)' = as.numeric)
+               ) -> ram2
+
+# plot
+
+ram2 %>% 
+  ggplot(aes(`EG(SD)`,Slope,color=ram,group = ram))+
+  geom_line()+
+  theme_bw()
+
+```
+As we can observe, when reaction norms for different genotypes have different slopes (crossing each other), it indicates a genotype-by-environment interaction (G x E). This means that the relative performance of different genotypes changes depending on the environment. 
+
+* **Steeper slope**: A steeper slope implies that a small change in the environment will lead to a relatively large change in the trait. This indicates high phenotypic plasticity. 
+
+* **Shallower slope**: A shallower slope means the trait is less responsive to environmental changes, indicating lower phenotypic plasticity. 
+
+* **Positive slope**: Generally, a positive slope indicates that the trait value increases as the environmental condition improves (or gets more favorable).
+
+* **Negative slope**: A negative slope indicates the trait value decreases as the environmental condition improves.
+
+
